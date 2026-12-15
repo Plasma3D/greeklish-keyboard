@@ -61,6 +61,10 @@ public sealed class Converter : IDisposable
     /// <summary>Greek for the last word of <c>context + " " + word</c>, plus an alternative spelling.</summary>
     public Result ConvertLastWord(string context, string word)
     {
+        // A word with characters the model never learned (+ @ # & _ * =) is not Greeklish:
+        // a lone "+", an @mention, a #tag or an email stays exactly as typed.
+        if (!word.All(c => _src.ContainsKey(c) || _src.ContainsKey(char.ToLowerInvariant(c))))
+            return new Result(word, word, null);
         lock (_lock)
         {
             string text = context.Length == 0 ? word : context + " " + word;

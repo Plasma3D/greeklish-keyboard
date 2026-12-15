@@ -1,5 +1,7 @@
 package com.greeklish.keyboard;
 
+import java.util.ArrayList;
+import java.util.List;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -44,6 +46,7 @@ public class GreeklishIME extends InputMethodService
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile Converter converter;
     private volatile Autocorrect autocorrect;
+    private volatile EnglishSpeller speller;
     private EnglishDetector english;
     private final java.util.ArrayList<Double> sentence = new java.util.ArrayList<>();  // English scores so far
     private Double prevScore;
@@ -107,7 +110,8 @@ public class GreeklishIME extends InputMethodService
             try {
                 long t0 = SystemClock.elapsedRealtime();
                 english = new EnglishDetector(this);
-                autocorrect = new Autocorrect(this);
+                autocorrect = Autocorrect.get(this);
+                speller = EnglishSpeller.get(this);
                 converter = new Converter(this);
                 Log.i(TAG, "model loaded in " + (SystemClock.elapsedRealtime() - t0) + " ms");
             } catch (Exception e) {
@@ -299,6 +303,22 @@ public class GreeklishIME extends InputMethodService
         return greeklishMode && fieldAllowsConversion;
     }
 
+    /** Ελληνικά and English modes: words are composed so they can be spell-checked and autocorrected on Space. */
+    private boolean spelling() {
+        return !greeklishMode && fieldAllowsConversion;
+    }
+
+    /** Letters and digits build a word (and an apostrophe inside an English word: don't). */
+    private boolean isWordText(String text) {
+        if (text.isEmpty()) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean apostrophe = c == '\'' && !greekLetters && (word.length() > 0 || i > 0);
+            if (!Character.isLetterOrDigit(c) && !apostrophe) return false;
+        }
+        return true;
+    }
+
     // ------------------------------------------------------------------ keys
 
     @Override
@@ -318,7 +338,11 @@ public class GreeklishIME extends InputMethodService
         } else if (greekLetters) {
             typeGreek(ic, text);
             if (pendingAccent != null) return;  // keep Shift for the vowel after ΄ (Ά at sentence start)
+        } else if (spelling() && isWordText(text)) {
+            word.append(text);
+            refreshComposing();
         } else {
+            if (spelling() && word.length() > 0) commitWord(false);  // a symbol ends the word (autocorrected)
             ic.commitText(text, 1);
         }
         if (keys.getShift() == KeysView.SHIFT_ONCE) keys.setShift(KeysView.SHIFT_OFF);
@@ -342,13 +366,27 @@ public class GreeklishIME extends InputMethodService
             pendingAccent = null;
             String accented = accent(accent, text);
             if (accented == null) {
+                if (spelling() && word.length() > 0) commitWord(false);
                 ic.commitText(accent, 1);  // no vowel followed: keep the mark as typed
             } else {
                 text = accented;
             }
         }
+        if (spelling() && isWordText(text)) {
+            word.append(text);
+            refreshComposing();
+            return;
+        }
+        if (spelling() && word.length() > 0) commitWord(false);  // a symbol ends the word (autocorrected)
         if (text.length() == 1 && !Character.isLetterOrDigit(text.charAt(0))) finalSigma(ic);
         ic.commitText(text, 1);
+    }
+
+    /** "καλησ" -> "καλης": a σ that ends a word becomes ς. */
+    private static String finalSigmaWord(String w) {
+        int n = w.length();
+        if (n >= 2 && w.charAt(n - 1) == 'σ' && Character.isLetter(w.charAt(n - 2))) return w.substring(0, n - 1) + "ς";
+        return w;
     }
 
     private static String accent(String accent, String vowel) {
@@ -544,6 +582,10 @@ public class GreeklishIME extends InputMethodService
             if (addSpace && ic != null) ic.commitText(" ", 1);
             return;
         }
+        if (!converting()) {
+            commitPlain(ic, choice, addSpace);
+            return;
+        }
         String latin = word.toString();
         String taught = learned.get(latin);
         if (context.isEmpty()) {
@@ -577,6 +619,83 @@ public class GreeklishIME extends InputMethodService
         resetWord();
         strip.showToolbar();
         updateAutoCaps();
+    }
+
+    /** Ελληνικά / English modes: commits the word, autocorrected unless the user kept it as typed. */
+    private void commitPlain(InputConnection ic, String choice, boolean addSpace) {
+        String typed = word.toString();
+        if (greekLetters) typed = finalSigmaWord(typed);
+        String taught = learned.get(typed);
+        String out = choice != null ? choice : keepLatin ? typed : taught != null ? taught : autoFix(typed);
+        if (choice == null && keepLatin && prefs.getBoolean("learn_words", true)) learned.learn(typed, typed);
+        String committed = out + (addSpace ? " " : "");
+        ic.commitText(committed, 1);
+        // Backspace right after an autocorrection brings back what was typed.
+        undoLatin = choice == null && !out.equals(typed) && addSpace ? typed : null;
+        undoCommitted = committed;
+        prevAutoLatin = null;
+        prevAutoCommitted = committed;
+        resetWord();
+        strip.showToolbar();
+        updateAutoCaps();
+    }
+
+    /** The autocorrected word, or the word itself (autocorrect off, dictionaries loading, or nothing to fix). */
+    private String autoFix(String typed) {
+        if (!prefs.getBoolean("autocorrect", true)) return typed;
+        String fixed = null;
+        for (int i = 0; i < typed.length(); i++) if (Character.isDigit(typed.charAt(i))) return typed;
+        if (greekLetters) {
+            Autocorrect a = autocorrect;
+            if (a != null) fixed = a.correctGreek(typed);
+        } else {
+            EnglishSpeller s = speller;
+            if (s != null) fixed = s.correct(typed);
+        }
+        return fixed == null ? typed : fixed;
+    }
+
+    /** Spelling suggestions for the word being typed in Ελληνικά / English modes, shown in the strip. */
+    private void refreshPlain() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        String shown = word.toString();
+        ic.setComposingText(shown, 1);
+        lastShown = shown;
+        final String typed = greekLetters ? finalSigmaWord(shown) : shown;
+        final String taught = keepLatin ? null : learned.get(typed);
+        if (keepLatin || taught != null) {
+            strip.showSuggestions(null, taught != null ? taught : typed, null, taught != null);
+            return;
+        }
+        final int id = ++requestId;
+        final boolean greek = greekLetters;
+        worker.execute(() -> {
+            if (id != requestId) return;  // a newer keystroke already arrived
+            String fix = autoFix(typed);
+            List<String> more;
+            if (greek) {
+                Autocorrect a = autocorrect;
+                more = a == null ? new ArrayList<>() : a.isWord(typed) ? new ArrayList<>() : a.suggestGreek(typed, 3);
+            } else {
+                EnglishSpeller s = speller;
+                more = s == null ? new ArrayList<>() : s.isWord(typed) ? new ArrayList<>() : s.suggest(typed, 3);
+            }
+            String alt = null;
+            for (String m : more) {
+                if (!m.equals(fix) && !m.equals(typed)) {
+                    alt = m;
+                    break;
+                }
+            }
+            final String alternative = alt;
+            main.post(() -> {
+                if (id != requestId || !word.toString().equals(shown)) return;
+                // Left: keep as typed. Middle: what Space types (the correction). Right: another spelling.
+                if (fix.equals(typed)) strip.showSuggestions(null, typed, alternative);
+                else strip.showSuggestions(typed, fix, alternative);
+            });
+        });
     }
 
     /**
@@ -661,6 +780,10 @@ public class GreeklishIME extends InputMethodService
 
     /** Shows the word right away, then replaces it with the model's Greek when ready. */
     private void refreshComposing() {
+        if (!converting()) {
+            refreshPlain();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         final String latin = word.toString();

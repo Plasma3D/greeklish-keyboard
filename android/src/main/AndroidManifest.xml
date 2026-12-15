@@ -24,5 +24,14 @@
             <intent-filter><action android:name="android.view.InputMethod"/></intent-filter>
             <meta-data android:name="android.view.im" android:resource="@xml/method"/>
         </service>
+        <!-- Spell checker for all apps (Settings > System > Languages > Spell checker). -->
+        <service
+            android:name=".SpellChecker"
+            android:label="@string/spell_name"
+            android:permission="android.permission.BIND_TEXT_SERVICE"
+            android:exported="true">
+            <intent-filter><action android:name="android.service.textservice.SpellCheckerService"/></intent-filter>
+            <meta-data android:name="android.view.textservice.scs" android:resource="@xml/spellchecker"/>
+        </service>
     </application>
 </manifest>

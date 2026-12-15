@@ -29,12 +29,33 @@ public final class Autocorrect {
         }
     }
 
+    private static Autocorrect shared;
+
+    /** One copy per process, shared by the keyboard and the spell checker. */
+    public static synchronized Autocorrect get(Context ctx) {
+        if (shared == null) shared = new Autocorrect(ctx.getApplicationContext());
+        return shared;
+    }
+
     private final Map<String, Integer> known = new HashMap<>();
     private final Map<String, Entry> bestByPlain = new HashMap<>();
     private final Map<String, List<Entry>> buckets = new HashMap<>();
 
     public Autocorrect(Context ctx) {
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(ctx.getAssets().open("greek_words.tsv"), StandardCharsets.UTF_8))) {
+        this(openAsset(ctx, "greek_words.tsv"));
+    }
+
+    static java.io.Reader openAsset(Context ctx, String name) {
+        try {
+            return new InputStreamReader(ctx.getAssets().open(name), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return new java.io.StringReader("");
+        }
+    }
+
+    /** From a greek_words.tsv reader (also used by the PC test). */
+    Autocorrect(java.io.Reader source) {
+        try (BufferedReader r = new BufferedReader(source)) {
             String line;
             while ((line = r.readLine()) != null) {
                 int tab = line.indexOf('\t');
@@ -86,6 +107,96 @@ public final class Autocorrect {
         if (allCaps) fixed = fixed.toUpperCase(Locale.ROOT);
         else if (Character.isUpperCase(core.charAt(0))) fixed = fixed.substring(0, 1).toUpperCase(Locale.ROOT) + fixed.substring(1);
         return fixed + tail;
+    }
+
+    // ---------------------------------------------------------------- Greek typed directly
+
+    public boolean ready() {
+        return !known.isEmpty();
+    }
+
+    /** True if a word typed in Greek letters is a real word (words without Greek letters always pass). */
+    public boolean isWord(String word) {
+        String core = greekCore(word);
+        if (core.isEmpty()) return true;
+        // A known spelling that is almost always written another way (καλημερα for καλημέρα) is underlined too.
+        return known.containsKey(core.toLowerCase(Locale.ROOT)) && correctGreek(core) == null;
+    }
+
+    /**
+     * Autocorrect for a word typed on the Greek layout: adds a missing accent (καλημερα -> καλημέρα),
+     * fixes sound-alike spelling (καλιμερα -> καλημέρα) and typos. Null if the word is fine.
+     */
+    public String correctGreek(String word) {
+        String core = greekCore(word);
+        if (core.length() < 2 || !core.equals(word)) return null;
+        String lower = core.toLowerCase(Locale.ROOT);
+        Integer have = known.get(lower);
+        String fixed;
+        if (have != null) {
+            Entry b = bestByPlain.get(plain(lower));
+            fixed = b != null && !b.word.equals(lower) && b.count > 20 * have ? b.word : null;
+        } else {
+            Entry b = bestByPlain.get(plain(lower));  // same letters, only the accent was missing or wrong
+            fixed = b != null ? b.word : core.length() >= 3 ? closest(soundKey(lower)) : null;
+        }
+        return fixed == null ? null : matchCase(core, fixed);
+    }
+
+    /** Up to n spelling suggestions for a Greek word, best first. */
+    public List<String> suggestGreek(String word, int n) {
+        String core = greekCore(word);
+        List<String> out = new ArrayList<>();
+        if (core.isEmpty()) return out;
+        String lower = core.toLowerCase(Locale.ROOT);
+        Entry same = bestByPlain.get(plain(lower));
+        if (same != null && !same.word.equals(lower)) out.add(same.word);
+        for (Entry e : closestList(soundKey(lower), n + 2)) {
+            if (out.size() >= n) break;
+            if (!e.word.equals(lower) && !out.contains(e.word)) out.add(e.word);
+        }
+        List<String> cased = new ArrayList<>();
+        for (String w : out) cased.add(matchCase(core, w));
+        return cased;
+    }
+
+    private static String greekCore(String word) {
+        for (int i = 0; i < word.length(); i++) if (!isGreek(word.charAt(i))) return "";
+        return word;
+    }
+
+    private static String matchCase(String typed, String fixed) {
+        boolean allCaps = typed.length() > 1 && typed.equals(typed.toUpperCase(Locale.ROOT));
+        if (allCaps) return fixed.toUpperCase(Locale.ROOT);
+        if (Character.isUpperCase(typed.charAt(0))) return fixed.substring(0, 1).toUpperCase(Locale.ROOT) + fixed.substring(1);
+        return fixed;
+    }
+
+    /** The n closest words by sound, best first (same rules as closest). */
+    private List<Entry> closestList(String key, int n) {
+        List<Entry> found = new ArrayList<>();
+        List<Double> costs = new ArrayList<>();
+        if (key.isEmpty()) return found;
+        int maxDist = key.length() >= 6 ? 2 : 1;
+        for (int len = key.length() - maxDist; len <= key.length() + maxDist; len++) {
+            List<Entry> list = buckets.get(key.charAt(0) + ":" + len);
+            if (list == null) continue;
+            for (Entry e : list) {
+                int d = distance(key, e.key, maxDist);
+                if (d > maxDist || (d == 2 && e.count < 300)) continue;
+                double cost = d - 0.5 * Math.log10(e.count + 1);
+                int at = 0;
+                while (at < costs.size() && costs.get(at) <= cost) at++;
+                if (at >= n) continue;
+                found.add(at, e);
+                costs.add(at, cost);
+                if (found.size() > n) {
+                    found.remove(n);
+                    costs.remove(n);
+                }
+            }
+        }
+        return found;
     }
 
     private String closest(String key) {

@@ -101,7 +101,10 @@ public class SetupActivity extends Activity {
         col.addView(toggle("Clipboard history (kept 1 hour)", "clipboard_history", true));
         col.addView(toggle("Learn my words", "learn_words", true));
         col.addView(toggle("Keep English words in English", "keep_english", true));
-        col.addView(toggle("Autocorrect typos", "autocorrect", true));
+        col.addView(toggle("Autocorrect typos (all 3 keyboards)", "autocorrect", true));
+        col.addView(step("\u2713", "Spell check in all apps",
+                "Red lines under wrong Greek and English words. Tap, then pick Greeklish Keyboard as the spell checker",
+                v -> openSpellChecker()));
         View words = step("\u2605", "Your words", "Words you kept in Latin or spelled your way", v -> showWords());
         col.addView(words);
 
@@ -129,6 +132,23 @@ public class SetupActivity extends Activity {
         scroll.setBackgroundColor(pageBackground());
         scroll.addView(col);
         setContentView(scroll);
+    }
+
+    /** Opens the system spell checker settings (or Languages & input where that page is not reachable). */
+    private void openSpellChecker() {
+        Intent[] tries = {
+                new Intent().setClassName("com.android.settings", "com.android.settings.Settings$SpellCheckersSettingsActivity"),
+                new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS),
+                new Intent(android.provider.Settings.ACTION_SETTINGS),
+        };
+        for (Intent i : tries) {
+            try {
+                startActivity(i);
+                android.widget.Toast.makeText(this, "Spell checker \u2192 Greeklish Keyboard", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override

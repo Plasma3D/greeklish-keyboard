@@ -39,6 +39,15 @@ public final class Converter {
     private final OrtEnvironment env;
     private final OrtSession session;
     private final Map<Character, Integer> srcIndex = new HashMap<>();
+
+    /** True if every character of the word is one the model knows. */
+    public boolean canConvert(String word) {
+        for (int i = 0; i < word.length(); i++) {
+            char c = word.charAt(i);
+            if (!srcIndex.containsKey(c) && !srcIndex.containsKey(Character.toLowerCase(c))) return false;
+        }
+        return true;
+    }
     private final String[] tgt;
     private final boolean[] isGreek;
     private final boolean[] isLatin;
@@ -84,6 +93,9 @@ public final class Converter {
      * The context (previous words, in the Latin the user typed) helps pick accents.
      */
     public synchronized Result convertLastWord(String context, String word) throws Exception {
+        // A word with characters the model never learned (+ @ # & _ * =) is not Greeklish:
+        // a lone "+", an @mention, a #tag or an email stays exactly as typed.
+        if (!canConvert(word)) return new Result(word, word, null);
         String text = context.isEmpty() ? word : context + " " + word;
         if (text.length() > maxLen) text = text.substring(text.length() - maxLen);
         int n = text.length();

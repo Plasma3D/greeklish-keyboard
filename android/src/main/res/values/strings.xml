@@ -2,4 +2,7 @@
     <string name="app_name">Greeklish Keyboard</string>
     <string name="ime_name">Greeklish Keyboard</string>
     <string name="subtype_name">Greeklish → Ελληνικά</string>
+    <string name="spell_name">Greeklish Keyboard</string>
+    <string name="spell_greek">Ελληνικά</string>
+    <string name="spell_english">English</string>
 </resources>
